@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Simulador de Cruzamento com IA (Spring AI)</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body {
+            background: #0f172a;
+            color: #f8fafc;
+            display: flex;
+            gap: 20px;
+            padding: 20px;
+            min-height: 100vh;
+            align-items: flex-start;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        canvas {
+            background: #1e293b;
+            border: 2px solid #334155;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        }
+        .panel {
+            width: 390px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 12px;
+            padding: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        h1 { font-size: 1.2rem; color: #38bdf8; }
+        h2 {
+            font-size: 0.85rem;
+            color: #94a3b8;
+            margin-bottom: 6px;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .card {
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 12px;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+        .stat-box {
+            background: #1e293b;
+            padding: 8px 10px;
+            border-radius: 6px;
+            border: 1px solid #334155;
+        }
+        .stat-label { font-size: 0.75rem; color: #94a3b8; }
+        .stat-value { font-size: 1.15rem; font-weight: bold; margin-top: 2px; }
+        .danger { color: #f87171; }
+        .warn { color: #facc15; }
+        .ok { color: #4ade80; }
+        .controls { display: flex; flex-direction: column; gap: 8px; }
+        input[type="range"] { width: 100%; cursor: pointer; }
+        .btn-row { display: flex; gap: 8px; }
+        button {
+            flex: 1;
+            padding: 9px 12px;
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+            cursor: pointer;
+            background: #0284c7;
+            color: #fff;
+            transition: background 0.15s ease;
+        }
+        button:hover { background: #0369a1; }
+        button.secondary { background: #475569; }
+        button.secondary:hover { background: #334155; }
+        .reason { font-size: 0.88rem; line-height: 1.4; color: #e2e8f0; }
+        .incidents {
+            max-height: 180px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            font-size: 0.8rem;
+        }
+        .inc-item {
+            padding: 6px 8px;
+            border-radius: 6px;
+            background: #1e293b;
+            border-left: 3px solid #f87171;
+        }
+        .inc-item.violation { border-left-color: #facc15; }
+    </style>
+</head>
+<body>
+<canvas id="simCanvas" width="800" height="800"></canvas>
+
+<div class="panel">
+    <div>
+        <h1>Cruzamento 4 Vias + Spring AI</h1>
+        <p style="font-size: 0.8rem; color: #94a3b8; margin-top: 4px;">
+            Fase: <strong id="phaseText">-</strong> | Tick: <strong id="tickText">0</strong> | Status: <strong id="statusText">-</strong>
+        </p>
+    </div>
+
+    <div class="card stats-grid">
+        <div class="stat-box">
+            <div class="stat-label">Batidas</div>
+            <div class="stat-value danger" id="collisionsVal">0</div>
+        </div>
+        <div class="stat-box">
+            <div class="stat-label">Multas (Sinal Vermelho)</div>
+            <div class="stat-value warn" id="violationsVal">0</div>
+        </div>
+        <div class="stat-box">
+            <div class="stat-label">Verde / Amarelo (ticks)</div>
+            <div class="stat-value ok" id="timingsVal">90 / 25</div>
+        </div>
+        <div class="stat-box">
+            <div class="stat-label">Limpeza Tudo Vermelho</div>
+            <div class="stat-value" id="allRedVal">15</div>
+        </div>
+    </div>
+
+    <div class="card controls">
+        <h2>Velocidade da Simulação: <span id="speedLabel">1</span>x</h2>
+        <input id="speedSlider" type="range" min="0" max="20" value="1" />
+        <div class="btn-row">
+            <button onclick="setSpeed(0)" class="secondary">Pausar (0x)</button>
+            <button onclick="setSpeed(1)" class="secondary">Normal (1x)</button>
+            <button onclick="setSpeed(10)">Turbo (10x)</button>
+        </div>
+        <div class="btn-row">
+            <button onclick="forceAi()">Avaliar com IA</button>
+            <button onclick="resetSim()" class="secondary">Resetar</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Decisão do Agente IA</h2>
+        <p class="reason" id="agentReason">Carregando...</p>
+    </div>
+
+    <div class="card">
+        <h2>Últimos Incidentes</h2>
+        <div class="incidents" id="incidentsList"></div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById("simCanvas");
+    const ctx = canvas.getContext("2d");
+    let latestState = null;
+
+    function colorForLight(state) {
+        if (state === "GREEN") return "#22c55e";
+        if (state === "YELLOW") return "#eab308";
+        return "#ef4444";
+    }
+
+    function drawRoadAndLights(state) {
+        ctx.clearRect(0, 0, 800, 800);
+
+        // Área externa
+        ctx.fillStyle = "#14532d";
+        ctx.fillRect(0, 0, 800, 800);
+
+        // Vias Norte-Sul e Leste-Oeste
+        ctx.fillStyle = "#334155";
+        ctx.fillRect(320, 0, 160, 800);
+        ctx.fillRect(0, 320, 800, 160);
+
+        // Caixa central do cruzamento
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(320, 320, 160, 160);
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(320, 320, 160, 160);
+
+        // Faixas divisórias tracejadas
+        ctx.save();
+        ctx.setLineDash([12, 12]);
+        ctx.strokeStyle = "#facc15";
+        ctx.beginPath();
+        ctx.moveTo(400, 0); ctx.lineTo(400, 320);
+        ctx.moveTo(400, 480); ctx.lineTo(400, 800);
+        ctx.moveTo(0, 400); ctx.lineTo(320, 400);
+        ctx.moveTo(480, 400); ctx.lineTo(800, 400);
+        ctx.stroke();
+        ctx.restore();
+
+        // 4 Semáforos
+        const lights = state?.intersection?.trafficLights || {};
+        const positions = {
+            NORTH: { x: 296, y: 296, label: "N" },
+            SOUTH: { x: 486, y: 486, label: "S" },
+            EAST:  { x: 486, y: 296, label: "L" },
+            WEST:  { x: 296, y: 486, label: "O" }
+        };
+
+        Object.entries(positions).forEach(([dir, pos]) => {
+            const light = lights[dir];
+            ctx.fillStyle = "#0f172a";
+            ctx.fillRect(pos.x, pos.y, 18, 18);
+            ctx.beginPath();
+            ctx.arc(pos.x + 9, pos.y + 9, 7, 0, Math.PI * 2);
+            ctx.fillStyle = colorForLight(light?.state);
+            ctx.fill();
+
+            ctx.fillStyle = "#e2e8f0";
+            ctx.font = "bold 11px Arial";
+            ctx.fillText(pos.label, pos.x + 5, pos.y - 4);
+        });
+
+        // Veículos
+        const vehicles = state?.intersection?.vehicles || [];
+        vehicles.forEach(v => {
+            ctx.save();
+            ctx.translate(v.x, v.y);
+            ctx.fillStyle = v.redLightViolationRecorded ? "#f97316" : "#38bdf8";
+            ctx.fillRect(-10, -10, 20, 20);
+            ctx.strokeStyle = "#0f172a";
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(-10, -10, 20, 20);
+            ctx.restore();
+        });
+    }
+
+    function updateUi(data) {
+        latestState = data;
+        document.getElementById("phaseText").textContent = data.phase || "-";
+        document.getElementById("tickText").textContent = data.ticks ?? 0;
+        document.getElementById("statusText").textContent = data.status || "-";
+        document.getElementById("collisionsVal").textContent = data.collisions ?? 0;
+        document.getElementById("violationsVal").textContent = data.redLightViolations ?? 0;
+        document.getElementById("timingsVal").textContent = `${data.greenDurationTicks ?? 90} / ${data.yellowDurationTicks ?? 25}`;
+        document.getElementById("allRedVal").textContent = data.allRedClearanceTicks ?? 15;
+
+        const slider = document.getElementById("speedSlider");
+        if (document.activeElement !== slider) {
+            slider.value = data.speed ?? 1;
+        }
+        document.getElementById("speedLabel").textContent = data.speed ?? 1;
+
+        document.getElementById("agentReason").textContent = data.agent?.lastReasoning || "-";
+
+        const incList = document.getElementById("incidentsList");
+        const recent = data.incidents?.recent || [];
+        if (recent.length === 0) {
+            incList.innerHTML = `<div style="color:#94a3b8;">Nenhum incidente ainda.</div>`;
+        } else {
+            incList.innerHTML = recent.map(item => `
+          <div class="inc-item ${item.type === "RED_LIGHT_VIOLATION" ? "violation" : ""}">
+            <strong>[${item.type}]</strong> Tick ${item.tick} (${item.phase})<br/>
+            <span>${item.details}</span>
+          </div>
+        `).join("");
+        }
+    }
+
+    async function fetchState() {
+        try {
+            const res = await fetch("/api/simulation/state");
+            if (res.ok) {
+                const data = await res.json();
+                updateUi(data);
+            }
+        } catch (e) {
+            console.error("Erro ao buscar estado:", e);
+        }
+    }
+
+    async function setSpeed(val) {
+        const res = await fetch(`/api/simulation/speed?value=${val}`, { method: "POST" });
+        if (res.ok) updateUi(await res.json());
+    }
+
+    async function forceAi() {
+        const res = await fetch("/api/simulation/evaluate-ai", { method: "POST" });
+        if (res.ok) updateUi(await res.json());
+    }
+
+    async function resetSim() {
+        const res = await fetch("/api/simulation/reset", { method: "POST" });
+        if (res.ok) updateUi(await res.json());
+    }
+
+    document.getElementById("speedSlider").addEventListener("input", (e) => {
+        document.getElementById("speedLabel").textContent = e.target.value;
+    });
+    document.getElementById("speedSlider").addEventListener("change", (e) => {
+        setSpeed(Number(e.target.value));
+    });
+
+    function renderLoop() {
+        if (latestState) {
+            drawRoadAndLights(latestState);
+        }
+        requestAnimationFrame(renderLoop);
+    }
+
+    fetchState();
+    setInterval(fetchState, 200);
+    renderLoop();
+</script>
+</body>
+</html>
